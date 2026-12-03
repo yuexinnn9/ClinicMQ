@@ -12,6 +12,7 @@
     <div class="cmq-alert cmq-alert-error" role="alert">
       <i class="bi bi-exclamation-circle"></i>
       <div class="cmq-alert-body">
+        {% for error in form.expected_expiry.errors %}{{ error }} {% endfor %}
         {% for error in form.non_field_errors %}{{ error }} {% empty %}Please fix the fields marked in red.{% endfor %}
       </div>
     </div>
@@ -19,6 +20,7 @@
 
   <form method="post" novalidate class="cmq-card">
     {% csrf_token %}
+    {{ form.expected_expiry }}
     <dl class="cmq-details mb-4">
       <dt>Current stock</dt>
       <dd>
@@ -27,8 +29,14 @@
       </dd>
       <dt>Current expiry</dt><dd>{{ medicine.expiry_date|date:"j M Y" }}</dd>
     </dl>
-    {% include "_field.html" with field=form.add_quantity %}
-    {% include "_field.html" with field=form.expiry_date optional=True %}
+    {% if expired %}
+      {% include "_field.html" with field=form.new_quantity %}
+      {% include "_field.html" with field=form.expiry_date %}
+      {% with confirmation=form.confirmed_removed %}{% include "pharmacy/_restock_confirmation.html" %}{% endwith %}
+    {% else %}
+      {% include "_field.html" with field=form.add_quantity %}
+      {% with confirmation=form.confirmed_same_expiry %}{% include "pharmacy/_restock_confirmation.html" %}{% endwith %}
+    {% endif %}
     <div class="d-flex gap-2 justify-content-end">
       <a class="btn btn-secondary" href="{% url 'pharmacy:medicine_list' %}">Cancel</a>
       <button type="submit" class="btn btn-success"><i class="bi bi-box-seam"></i> Restock</button>

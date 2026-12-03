@@ -114,18 +114,56 @@ class MedicineCrudTests(PharmacyTestCase):
             ps.update_medicine(updated_by=self.nurse.user, medicine_id=self.syrup.pk,
                                **self.data(name="Cough syrup 100ml", expiry_date=TODAY - dt.timedelta(days=5)))
 
-    def test_restock(self):
-        m = ps.restock_medicine(restocked_by=self.nurse.user, medicine_id=self.syrup.pk, add_quantity="20",
-                                expiry_date=NEXT_YEAR)
-        self.assertEqual((m.quantity, m.expiry_date), (25, NEXT_YEAR))
-        with self.assertRaises(ValidationError):
-            ps.restock_medicine(restocked_by=self.nurse.user, medicine_id=self.syrup.pk, add_quantity=0)
+    def test_normal_restock_adds_stock_without_changing_expiry(self):
+        expiry = self.syrup.expiry_date
+        medicine = ps.restock_medicine(
+            restocked_by=self.nurse.user, medicine_id=self.syrup.pk, expected_expiry=expiry,
+            add_quantity="20", confirmed_same_expiry=True,
+        )
+        self.assertEqual((medicine.pk, medicine.quantity, medicine.expiry_date),
+                         (self.syrup.pk, 25, expiry))
 
-    def test_restock_of_expired_stock_needs_new_expiry(self):
+    def test_normal_restock_rejects_unconfirmed_stock_and_expiry_changes(self):
+        expiry = self.syrup.expiry_date
+        with self.assertRaises(ValidationError) as error:
+            ps.restock_medicine(
+                restocked_by=self.nurse.user, medicine_id=self.syrup.pk, expected_expiry=expiry,
+                add_quantity=20, expiry_date=NEXT_YEAR,
+            )
+        self.assertEqual(set(error.exception.message_dict), {"confirmed_same_expiry", "expiry_date"})
+        self.syrup.refresh_from_db()
+        self.assertEqual((self.syrup.quantity, self.syrup.expiry_date), (5, expiry))
+
+    def test_expired_restock_replaces_stock_on_same_medicine(self):
         Medicine.objects.filter(pk=self.syrup.pk).update(expiry_date=TODAY)
-        with self.assertRaises(ValidationError) as e:
-            ps.restock_medicine(restocked_by=self.nurse.user, medicine_id=self.syrup.pk, add_quantity=10)
-        self.assertIn("expiry_date", e.exception.message_dict)
+        medicine = ps.restock_medicine(
+            restocked_by=self.nurse.user, medicine_id=self.syrup.pk, expected_expiry=TODAY,
+            new_quantity=10, expiry_date=NEXT_YEAR, confirmed_removed=True,
+        )
+        self.assertEqual((medicine.pk, medicine.quantity, medicine.expiry_date),
+                         (self.syrup.pk, 10, NEXT_YEAR))
+
+    def test_expired_restock_requires_valid_quantity_expiry_and_removal(self):
+        Medicine.objects.filter(pk=self.syrup.pk).update(expiry_date=TODAY)
+        for invalid_expiry in (None, TODAY):
+            with self.subTest(expiry=invalid_expiry), self.assertRaises(ValidationError) as error:
+                ps.restock_medicine(
+                    restocked_by=self.nurse.user, medicine_id=self.syrup.pk, expected_expiry=TODAY,
+                    new_quantity="1.5", expiry_date=invalid_expiry,
+                )
+            self.assertEqual(set(error.exception.message_dict),
+                             {"new_quantity", "expiry_date", "confirmed_removed"})
+        self.syrup.refresh_from_db()
+        self.assertEqual((self.syrup.quantity, self.syrup.expiry_date), (5, TODAY))
+
+    def test_restock_rejects_confirmation_for_a_stale_expiry(self):
+        with self.assertRaisesMessage(ValidationError, "The stock expiry has changed"):
+            ps.restock_medicine(
+                restocked_by=self.nurse.user, medicine_id=self.syrup.pk, expected_expiry=NEXT_YEAR,
+                add_quantity=10, confirmed_same_expiry=True,
+            )
+        self.syrup.refresh_from_db()
+        self.assertEqual(self.syrup.quantity, 5)
 
     def test_admin_deletes_unused_medicine_only(self):
         with self.assertRaises(PermissionDenied):
@@ -265,16 +303,49 @@ class MedicineFormPageTests(PharmacyTestCase):
 
 
 class RestockPageTests(PharmacyTestCase):
-    def test_restock_page(self):
+    def test_normal_restock_page(self):
         self.client.force_login(self.nurse.user)
         url = f"/pharmacy/{self.syrup.pk}/restock/"
-        self.assertContains(self.client.get(url), "5 bottles")
-        self.assertRedirects(self.client.post(url, {"add_quantity": "30", "expiry_date": ""}), "/pharmacy/")
+        page = self.client.get(url)
+        for label in ("5 bottles", "14 Nov 2026", "Expiring soon", "Add Quantity", "same expiry date"):
+            self.assertContains(page, label)
+        self.assertNotContains(page, "New Expiry Date")
+
+        data = {"add_quantity": "30", "expected_expiry": self.syrup.expiry_date.isoformat()}
+        self.assertContains(self.client.post(url, data), "This field is required.")
+        data["confirmed_same_expiry"] = "on"
+        self.assertContains(self.client.post(url, {**data, "add_quantity": "0"}),
+                            "Ensure this value is greater than or equal to 1.")
+        page = self.client.post(url, data, follow=True)
+        self.assertRedirects(page, "/pharmacy/")
+        self.assertContains(page, "Now 35 bottles in stock, expiring 14 Nov 2026.")
         self.syrup.refresh_from_db()
         self.assertEqual(self.syrup.quantity, 35)
-        page = self.client.post(url, {"add_quantity": "0", "expiry_date": TODAY.isoformat()})
-        self.assertContains(page, "Enter how many to add")
-        self.assertContains(page, "Expiry date must be in the future.")
+
+    def test_expired_restock_page(self):
+        self.client.force_login(self.nurse.user)
+        Medicine.objects.filter(pk=self.syrup.pk).update(expiry_date=TODAY)
+        url = f"/pharmacy/{self.syrup.pk}/restock/"
+        page = self.client.get(url)
+        for label in ("New Quantity", "New Expiry Date", "physically removed"):
+            self.assertContains(page, label)
+        self.assertNotContains(page, "Add Quantity")
+
+        data = {"new_quantity": "12", "expected_expiry": TODAY.isoformat()}
+        self.assertContains(self.client.post(url, data), "This field is required.", count=2)
+        data.update(confirmed_removed="on", expiry_date=TODAY.isoformat())
+        self.assertContains(self.client.post(url, data), "Expiry date must be in the future.")
+        page = self.client.post(url, {**data, "expiry_date": NEXT_YEAR.isoformat()}, follow=True)
+        self.assertRedirects(page, "/pharmacy/")
+        self.assertContains(page, "Now 12 bottles in stock, expiring 4 Nov 2027.")
+        self.syrup.refresh_from_db()
+        self.assertEqual((self.syrup.quantity, self.syrup.expiry_date), (12, NEXT_YEAR))
+
+    def test_restock_requires_nurse_role(self):
+        self.client.force_login(self.doc.user)
+        url = f"/pharmacy/{self.syrup.pk}/restock/"
+        self.assertEqual(self.client.get(url).status_code, 403)
+        self.assertEqual(self.client.post(url, {}).status_code, 403)
 
 
 class DeletePageTests(PharmacyTestCase):

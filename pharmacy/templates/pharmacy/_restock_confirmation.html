@@ -1,0 +1,4 @@
+<div class="cmq-field{% if confirmation.errors %} has-error{% endif %}">
+  <label for="{{ confirmation.id_for_label }}">{{ confirmation }} {{ confirmation.label }}</label>
+  {% if confirmation.errors %}<div class="cmq-error">{{ confirmation.errors }}</div>{% endif %}
+</div>

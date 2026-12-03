@@ -6,7 +6,7 @@ Rules:
   - Only nurses add, edit, restock and dispense; only admins delete; all staff can view
   - Name starts with a letter (A-Z) and is unique (ignoring case), unit price > 0, quantity >= 0, reorder level >= 0,
     expiry date in the future
-  - Restock adds to the stock; the new expiry date is optional, but needed once the stock has expired
+  - Restock adds stock with the same expiry or replaces expired stock after its removal
   - A medicine that was ever prescribed can't be deleted (its history must stay)
   - Dispense: the stock goes down automatically and the nurse and time are logged;
     never more than is in stock, never an expired medicine, and each prescription item only once
@@ -64,6 +64,10 @@ def soon_date(today=None):
     return (today or timezone.localdate()) + dt.timedelta(days=EXPIRING_DAYS)
 
 
+def is_expired(medicine, today=None):
+    return medicine.expiry_date <= (today or timezone.localdate())
+
+
 def stock_badges(medicine, today=None):
     """[(label, badge style), ...] for a medicine: stock first, then expiry."""
     today = today or timezone.localdate()
@@ -72,7 +76,7 @@ def stock_badges(medicine, today=None):
         badges.append(("Out of stock", "out"))
     elif medicine.quantity <= medicine.reorder_level:
         badges.append(("Low stock", "waiting"))
-    if medicine.expiry_date <= today:
+    if is_expired(medicine, today):
         badges.append(("Expired", "out"))
     elif medicine.expiry_date <= soon_date(today):
         badges.append(("Expiring soon", "missed"))
@@ -225,29 +229,47 @@ def update_medicine(*, updated_by, medicine_id, **data):
 
 
 @transaction.atomic
-def restock_medicine(*, restocked_by, medicine_id, add_quantity, expiry_date=None):
-    """Add new stock. A new expiry date replaces the old one (needed if the stock has expired)."""
+def restock_medicine(*, restocked_by, medicine_id, expected_expiry=None,
+                     add_quantity=None, new_quantity=None, expiry_date=None,
+                     confirmed_same_expiry=False, confirmed_removed=False):
     _nurse_of(restocked_by, "restock medicines")
     medicine = _get_for_update(medicine_id)
     today = timezone.localdate()
+    if expected_expiry != medicine.expiry_date:
+        raise ValidationError("The stock expiry has changed. Reload this page and verify the current expiry.")
+
+    expired = is_expired(medicine, today)
+    quantity_field = "new_quantity" if expired else "add_quantity"
+    entered = _as_int(new_quantity if expired else add_quantity)
+    current = 0 if expired else medicine.quantity
     errors = {}
-    added = _as_int(add_quantity)
-    if added is None or added <= 0:
-        errors["add_quantity"] = "Enter how many to add (more than 0)."
-    elif medicine.quantity + added > MAX_QUANTITY:
-        errors["add_quantity"] = "That's more stock than the system allows."
-    if expiry_date:
-        if expiry_date <= today:
+    if entered is None or entered <= 0:
+        errors[quantity_field] = "Enter a positive whole-number quantity."
+    elif current + entered > MAX_QUANTITY:
+        errors[quantity_field] = "That's more stock than the system allows."
+
+    if expired:
+        if confirmed_removed is not True:
+            errors["confirmed_removed"] = "Confirm that the expired stock has been physically removed."
+        if not isinstance(expiry_date, dt.date) or isinstance(expiry_date, dt.datetime):
+            errors["expiry_date"] = "Enter the new expiry date."
+        elif expiry_date <= today:
             errors["expiry_date"] = "Expiry date must be in the future."
-    elif medicine.expiry_date <= today:
-        errors["expiry_date"] = "The current stock has expired. Enter the new stock's expiry date."
+    else:
+        if confirmed_same_expiry is not True:
+            errors["confirmed_same_expiry"] = "Confirm that the incoming stock has the same expiry date."
+        if expiry_date is not None:
+            errors["expiry_date"] = "The expiry date must stay the same for this restock."
+
     if errors:
         raise ValidationError(errors)
 
-    medicine.quantity += added
-    if expiry_date:
+    medicine.quantity = current + entered
+    update_fields = ["quantity"]
+    if expired:
         medicine.expiry_date = expiry_date
-    medicine.save(update_fields=["quantity", "expiry_date"])
+        update_fields.append("expiry_date")
+    medicine.save(update_fields=update_fields)
     return medicine
 
 
@@ -291,7 +313,7 @@ def item_problem(item, today=None):
     med = item.medicine
     if item.dispensed:
         return f"{med.name} was already dispensed."
-    if med.expiry_date <= today:
+    if is_expired(med, today):
         return f"{med.name} has expired and can't be dispensed. Restock it with new stock first."
     if item.quantity > med.quantity:
         return f"Not enough stock for {med.name} (need {item.quantity}, have {med.quantity})."

@@ -24,7 +24,19 @@ class MedicineForm(forms.Form):
 
 
 class RestockForm(forms.Form):
-    add_quantity = forms.IntegerField(label="Add quantity", widget=forms.NumberInput(attrs={"min": "1", "autofocus": True}))
-    expiry_date = forms.DateField(label="New expiry date", required=False,
-                                  widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
-                                  help_text="The new stock's expiry date. Leave empty to keep the current one.")
+    expected_expiry = forms.DateField(widget=forms.HiddenInput())
+    add_quantity = forms.IntegerField(label="Add Quantity", min_value=1,
+                                      widget=forms.NumberInput(attrs={"autofocus": True}))
+    new_quantity = forms.IntegerField(label="New Quantity", min_value=1,
+                                      widget=forms.NumberInput(attrs={"autofocus": True}))
+    expiry_date = forms.DateField(label="New Expiry Date",
+                                  widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
+    confirmed_same_expiry = forms.BooleanField(label="I verified that the incoming stock has the same expiry date.")
+    confirmed_removed = forms.BooleanField(label="I confirm that I physically removed the expired stock.")
+
+    def __init__(self, *args, expired, **kwargs):
+        super().__init__(*args, **kwargs)
+        if expired:
+            del self.fields["add_quantity"], self.fields["confirmed_same_expiry"]
+        else:
+            del self.fields["new_quantity"], self.fields["expiry_date"], self.fields["confirmed_removed"]
