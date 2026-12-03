@@ -130,6 +130,13 @@ def _as_int(value):
         return None
 
 
+def medicine_name_prefix_error(name):
+    if name[0].isnumeric():
+        return "Medicine name cannot start with a number."
+    if not ("A" <= name[0].upper() <= "Z"):
+        return "Invalid name: it must start with a letter (A-Z), e.g. Paracetamol 500mg."
+
+
 def _clean(data, *, medicine=None):
     """Check the medicine fields. Returns (errors, cleaned data)."""
     errors = {}
@@ -142,8 +149,8 @@ def _clean(data, *, medicine=None):
         errors["name"] = "Name is required."
     elif len(name) > 100:
         errors["name"] = "Name must be at most 100 characters."
-    elif not ("A" <= name[0].upper() <= "Z"):
-        errors["name"] = "Invalid name: it must start with a letter (A-Z), e.g. Paracetamol 500mg."
+    elif prefix_error := medicine_name_prefix_error(name):
+        errors["name"] = prefix_error
     else:
         same = Medicine.objects.filter(name__iexact=name)
         if medicine is not None:

@@ -3,6 +3,8 @@
 
 from django import forms
 
+from .services import medicine_name_prefix_error
+
 
 class MedicineForm(forms.Form):
     name = forms.CharField(label="Name", max_length=100,
@@ -21,6 +23,14 @@ class MedicineForm(forms.Form):
                                        widget=forms.NumberInput(attrs={"min": "0"}),
                                        help_text="Shows Low stock at or below this number.")
     expiry_date = forms.DateField(label="Expiry date", widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
+
+
+    def clean_name(self):
+        name = self.cleaned_data["name"]
+        error = medicine_name_prefix_error(name)
+        if error:
+            raise forms.ValidationError(error)
+        return name
 
 
 class RestockForm(forms.Form):
