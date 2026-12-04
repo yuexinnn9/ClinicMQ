@@ -306,6 +306,61 @@ class MedicineFormPageTests(PharmacyTestCase):
                 self.assertContains(page, "Medicine name cannot start with a number.")
                 self.assertIn("category", page.context["form"].errors)
 
+    def test_empty_submission_has_a_message_for_every_field(self):
+        self.client.force_login(self.nurse.user)
+        page = self.client.post("/pharmacy/new/", {})
+        expected = {
+            "name": "Enter the medicine name.",
+            "category": "Enter the category, e.g. Analgesic.",
+            "unit": "Enter the unit, e.g. tablets or bottles.",
+            "unit_price": "Enter the unit price, e.g. 0.50.",
+            "expiry_date": "Enter the expiry date.",
+            "quantity": "Enter the quantity in stock.",
+            "reorder_level": "Enter the reorder level.",
+        }
+        self.assertEqual(dict(page.context["form"].errors), {key: [value] for key, value in expected.items()})
+        for message in expected.values():
+            self.assertContains(page, message)
+
+    def test_parsing_and_inventory_errors_are_displayed_together(self):
+        self.client.force_login(self.nurse.user)
+        page = self.post("/pharmacy/new/", name="12345", category="2", unit="0", unit_price="0",
+                         expiry_date=TODAY, quantity="-1", reorder_level="1.5")
+        expected = {
+            "name": "Medicine name cannot start with a number.",
+            "category": "Enter a category with at least one letter, e.g. Analgesic.",
+            "unit": "Enter a unit with at least one letter, e.g. tablets or bottles.",
+            "unit_price": "Unit price must be more than RM 0.",
+            "expiry_date": "Expiry date must be in the future.",
+            "quantity": "Quantity can't be negative.",
+            "reorder_level": "Enter a whole number for the reorder level.",
+        }
+        form = page.context["form"]
+        for field, message in expected.items():
+            self.assertEqual(form.errors[field], [message])
+            self.assertContains(page, f'id="id_{field}_error"')
+        self.assertEqual(Medicine.objects.count(), 2)
+
+    def test_new_medicine_requires_at_least_one_unit(self):
+        self.client.force_login(self.nurse.user)
+        page = self.post("/pharmacy/new/", quantity="0")
+        self.assertContains(page, "Quantity in stock must be at least 1 when adding a medicine.")
+        self.assertFalse(Medicine.objects.filter(name="Loratadine 10mg").exists())
+
+        page = self.post("/pharmacy/new/", category="Vitamin B12", unit="500 ml bottles",
+                         quantity="1", reorder_level="0")
+        self.assertRedirects(page, "/pharmacy/")
+        medicine = Medicine.objects.get(name="Loratadine 10mg")
+        self.assertEqual((medicine.quantity, medicine.reorder_level), (1, 0))
+
+    def test_edit_can_keep_zero_stock(self):
+        self.client.force_login(self.nurse.user)
+        Medicine.objects.filter(pk=self.para.pk).update(quantity=0)
+        page = self.post(f"/pharmacy/{self.para.pk}/edit/", name=self.para.name, quantity="0")
+        self.assertRedirects(page, "/pharmacy/")
+        self.para.refresh_from_db()
+        self.assertEqual(self.para.quantity, 0)
+
     def test_doctor_cannot_add(self):
         self.client.force_login(self.doc.user)
         self.assertEqual(self.client.get("/pharmacy/new/").status_code, 403)

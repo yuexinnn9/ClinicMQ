@@ -137,7 +137,7 @@ def medicine_name_prefix_error(name):
         return "Invalid name: it must start with a letter (A-Z), e.g. Paracetamol 500mg."
 
 
-def _clean(data, *, medicine=None):
+def validate_medicine(data, *, medicine=None):
     """Check the medicine fields. Returns (errors, cleaned data)."""
     errors = {}
     today = timezone.localdate()
@@ -161,16 +161,20 @@ def _clean(data, *, medicine=None):
         errors["category"] = "Category is required."
     elif len(category) > 50:
         errors["category"] = "Category must be at most 50 characters."
+    elif not any(char.isalpha() for char in category) and (medicine is None or category != medicine.category):
+        errors["category"] = "Enter a category with at least one letter, e.g. Analgesic."
     if not unit:
         errors["unit"] = "Unit is required, e.g. tablets or bottles."
     elif len(unit) > 20:
         errors["unit"] = "Unit must be at most 20 characters."
+    elif not any(char.isalpha() for char in unit) and (medicine is None or unit != medicine.unit):
+        errors["unit"] = "Enter a unit with at least one letter, e.g. tablets or bottles."
 
     try:
         price = Decimal(str(data.get("unit_price"))).quantize(Decimal("0.01"))
     except (InvalidOperation, TypeError, ValueError):
         price = None
-    if price is None:
+    if price is None or not price.is_finite():
         errors["unit_price"] = "Enter the unit price, e.g. 0.50."
     elif price <= 0:
         errors["unit_price"] = "Unit price must be more than RM 0."
@@ -182,6 +186,8 @@ def _clean(data, *, medicine=None):
         errors["quantity"] = "Enter the quantity in stock."
     elif quantity < 0:
         errors["quantity"] = "Quantity can't be negative."
+    elif quantity == 0 and medicine is None:
+        errors["quantity"] = "Quantity in stock must be at least 1 when adding a medicine."
     elif quantity > MAX_QUANTITY:
         errors["quantity"] = "Quantity is too large."
 
@@ -209,7 +215,7 @@ def _clean(data, *, medicine=None):
 # ---------------------------------------------------------------------------
 def create_medicine(*, created_by, **data):
     _nurse_of(created_by, "add medicines")
-    errors, cleaned = _clean(data)
+    errors, cleaned = validate_medicine(data)
     if errors:
         raise ValidationError(errors)
     return Medicine.objects.create(**cleaned)
@@ -226,7 +232,7 @@ def _get_for_update(medicine_id):
 def update_medicine(*, updated_by, medicine_id, **data):
     _nurse_of(updated_by, "edit medicines")
     medicine = _get_for_update(medicine_id)
-    errors, cleaned = _clean(data, medicine=medicine)
+    errors, cleaned = validate_medicine(data, medicine=medicine)
     if errors:
         raise ValidationError(errors)
     for field, value in cleaned.items():

@@ -77,7 +77,7 @@ def _form_page(request, form, medicine=None):
 
 @role_required("NURSE")
 def medicine_create(request):
-    form = MedicineForm(request.POST or None)
+    form = MedicineForm(request.POST if request.method == "POST" else None)
     if request.method == "POST" and form.is_valid():
         try:
             m = ps.create_medicine(created_by=request.user, **form.cleaned_data)
@@ -95,7 +95,10 @@ def medicine_create(request):
 def medicine_edit(request, pk):
     medicine = _active_medicine(pk)
     initial = {f: getattr(medicine, f) for f in MedicineForm.base_fields}
-    form = MedicineForm(request.POST or None, initial=initial)
+    form = MedicineForm(
+        request.POST if request.method == "POST" else None,
+        initial=initial, medicine=medicine,
+    )
     if request.method == "POST" and form.is_valid():
         try:
             m = ps.update_medicine(updated_by=request.user, medicine_id=medicine.pk, **form.cleaned_data)
