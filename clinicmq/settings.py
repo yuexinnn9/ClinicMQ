@@ -40,6 +40,7 @@ INSTALLED_APPS = [
     "consultation",
     "pharmacy",
     "billing",
+    "notifications",  # queue alert emails
 ]
 
 MIDDLEWARE = [
@@ -106,6 +107,17 @@ EMAIL_HOST_USER = os.environ.get("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD", "")
 EMAIL_USE_TLS = os.environ.get("EMAIL_USE_TLS", "True") == "True"
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "ClinicMQ <no-reply@clinicmq.local>")
+
+# Queue alert emails (notifications/email_alerts.py) use the EMAIL_* settings above.
+NOTIFY_ASYNC = True  # send in a background thread so pages never wait for the mail server
+
+# Show the alert log lines (INFO and up) in the runserver terminal.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "handlers": {"console": {"class": "logging.StreamHandler"}},
+    "loggers": {"notifications": {"handlers": ["console"], "level": "INFO"}},
+}
 
 AUTH_PASSWORD_VALIDATORS = [
     {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
