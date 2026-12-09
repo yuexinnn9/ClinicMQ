@@ -1,6 +1,13 @@
 """Forms for the Staff & Schedule screens. Formats are checked here; the rules
 (unique email, one doctor per session, ...) are checked by accounts/services.py."""
 
+from django.contrib.auth.forms import PasswordChangeForm
+from django.contrib.auth.password_validation import (
+    MinimumLengthValidator,
+    NumericPasswordValidator,
+    validate_password,
+)
+
 import re
 
 from django import forms
@@ -149,8 +156,6 @@ class StaffForm(forms.Form):
                     "password2",
                     "Passwords do not match."
                 )
-
-                self.fields["password1"].widget.render_value = False
                 self.fields["password2"].widget.render_value = False
 
         return cleaned
@@ -165,3 +170,57 @@ class ShiftForm(forms.Form):
     def __init__(self, *args, staff_choices=(), **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["staff"].choices = [("", "Select")] + list(staff_choices)
+
+class StaffProfileForm(forms.Form):
+    phone = StaffForm.base_fields["phone"]
+
+    def clean_phone(self):
+        return StaffForm.clean_phone(self)
+
+class StaffPasswordChangeForm(PasswordChangeForm):
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.error_messages = self.error_messages.copy()
+        self.error_messages["password_incorrect"] = (
+            "The current password is incorrect."
+        )
+        self.fields["old_password"].label = "Current password"
+        self.fields["new_password2"].label = "Confirm new password"
+
+        self.fields["old_password"].widget.render_value = True
+        self.fields["new_password1"].widget.render_value = True
+        self.fields["new_password2"].widget.render_value = False
+
+        self.fields["new_password1"].help_text = (
+            "<ul>"
+            "<li>Your new password must be different from your current password.</li>"
+            "<li>Your password must contain at least 8 characters.</li>"
+            "<li>Your password can't be entirely numeric.</li>"
+            "</ul>"
+        )
+
+    def validate_password_for_user(self, user, password_field_name="password2"):
+        password = self.cleaned_data.get(password_field_name)
+
+        if not password:
+            return
+
+        if user.check_password(password):
+            self.add_error(
+                password_field_name,
+                "New password must be different from your old password."
+            )
+            return
+
+        try:
+            validate_password(
+                password,
+                user=user,
+                password_validators=[
+                    MinimumLengthValidator(min_length=8),
+                    NumericPasswordValidator(),
+                ],
+            )
+        except ValidationError as error:
+            self.add_error(password_field_name, error)
