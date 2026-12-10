@@ -17,7 +17,7 @@ from django.views.decorators.http import require_POST
 from . import services as acc
 from .decorators import role_required
 from .models import Session, Shift, Staff, User
-from .staff_forms import StaffForm, ShiftForm, StaffPasswordChangeForm
+from .staff_forms import StaffForm, ShiftForm, StaffProfileForm, StaffPasswordChangeForm
 
 STAFF_ROLES = ("NURSE", "DOCTOR", "ADMIN")
 
@@ -178,6 +178,7 @@ def roster(request):
 
     start = _parse_week(request.GET.get("week"))
     days = acc.week_roster(start, viewed_by=request.user)
+    now = timezone.localtime()
     sessions = []
     for session in (Session.MORNING, Session.NIGHT):
         begin, end = session_hours(session)
@@ -186,6 +187,7 @@ def roster(request):
             "label": Session(session).label,
             "hours": f"{begin:%I:%M %p}".lstrip("0") + " – " + f"{end:%I:%M %p}".lstrip("0"),
             "cells": [{"day": d, "shifts": d["sessions"][session],
+                       "is_session_ended":(d["date"] < now.date() or (d["date"] == now.date() and now.time() >= end)),
                        "has_doctor": any(s.staff.user.role == User.Role.DOCTOR and s.staff.user.is_active
                                          for s in d["sessions"][session])} for d in days],
         })
@@ -247,8 +249,11 @@ def shift_create(request):
 @role_required("ADMIN")
 def shift_edit(request, pk):
     shift = get_object_or_404(Shift.objects.select_related("staff"), pk=pk)
-    if shift.shift_date < timezone.localdate():
-        messages.error(request, "Past shifts are kept as history and can't be changed.")
+    from queueing.services import session_end
+    if session_end(shift.shift_date, shift.session) <= timezone.localtime():
+        messages.error(
+            request,
+            "Shifts from completed sessions cannot be changed or removed.")
         return redirect(_roster_url_for(shift.shift_date))
 
     initial = {"staff": shift.staff_id, "shift_date": shift.shift_date, "session": shift.session}
@@ -277,18 +282,27 @@ def shift_delete(request, pk):
     shift = get_object_or_404(Shift.objects.select_related("staff"), pk=pk)
     day, name = shift.shift_date, acc.display_name(shift.staff)
     _run(request, lambda: acc.remove_shift(removed_by=request.user, shift_id=shift.pk),
-         f"{name} removed from {day:%a %d %b}.")
+         f"{name} removed from {day:%a %d %b} ({shift.get_session_display().lower()}).")
     return redirect(_roster_url_for(day))
 
 
 # ---------------------------------------------------------------------------
-# My Profile (Doctor and Nurse)
+# My Profile (Doctor, Nurse and Admin)
 # ---------------------------------------------------------------------------
-@role_required("DOCTOR", "NURSE")
+@role_required(*STAFF_ROLES)
 def staff_my_profile(request):
     staff = get_object_or_404(
         Staff.objects.select_related("user"),
         user=request.user
+    )
+
+    is_admin = request.user.role == User.Role.ADMIN
+
+    profile_form = StaffProfileForm(
+        initial={
+            "phone": staff.phone,
+            "email": staff.user.email,
+        }
     )
 
     password_form = StaffPasswordChangeForm(
@@ -299,11 +313,35 @@ def staff_my_profile(request):
         action = request.POST.get("action")
 
         if action == "update_profile":
-            messages.error(
-                request,
-                "Profile information is read-only. Please contact the administrator to update your details."
-            )
-            return redirect(request.path)
+            if not is_admin:
+                messages.error(
+                    request,
+                    "Profile information is read-only. Please contact the administrator to update your details."
+                )
+                return redirect(request.path)
+
+            profile_form = StaffProfileForm(request.POST)
+
+            if profile_form.is_valid():
+                try:
+                    acc.update_admin_profile(
+                        updated_by=request.user,
+                        phone=profile_form.cleaned_data["phone"],
+                        email=profile_form.cleaned_data["email"],
+                    )
+
+                except ValidationError as e:
+                    _add_service_errors(profile_form, e)
+
+                except PermissionDenied as e:
+                    messages.error(request, str(e))
+
+                else:
+                    messages.success(
+                        request,
+                        "Your profile has been updated successfully."
+                    )
+                    return redirect("staff_my_profile")
 
         elif action == "change_password":
             password_form = StaffPasswordChangeForm(
@@ -328,6 +366,8 @@ def staff_my_profile(request):
         "accounts/staff/staff_profile.html",
         {
             "staff": staff,
+            "profile_form": profile_form,
             "password_form": password_form,
+            "is_admin": is_admin,
         }
     )
